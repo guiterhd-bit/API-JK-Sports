@@ -1354,12 +1354,37 @@ def parse_plapi_match(item, api):
         "Thể thao"
     )
 
-    if isinstance(league, dict):
+    league_raw = item.get("league")
+    league_sport = ""
+    if isinstance(league_raw, dict):
+        league_sport = first_value(
+            league_raw.get("sport"),
+            league_raw.get("sport_type"),
+            league_raw.get("sportType"),
+            get_nested(league_raw, "sport", "name"),
+            get_nested(league_raw, "sport", "title"),
+        )
         league = first_value(
-            league.get("name"),
-            league.get("title"),
+            league_raw.get("name"),
+            league_raw.get("title"),
             "Thể thao"
         )
+
+    # PLAPI có thể trả môn thi đấu ở nhiều dạng/khóa khác nhau.
+    # Lưu cả dữ liệu phân loại để tránh mặc định mọi trận thiếu metadata là bóng đá.
+    sport_raw = first_value(
+        item.get("sport"), item.get("sport_type"), item.get("sportType"),
+        item.get("sport_name"), item.get("sportName"),
+        item.get("sport_category"), item.get("sportCategory"),
+        item.get("category_name"), item.get("categoryName"),
+        item.get("game_type"), item.get("gameType"),
+        item.get("type"), league_sport,
+        get_nested(item, "sport", "name"),
+        get_nested(item, "sport", "title"),
+        get_nested(item, "sport", "label"),
+        get_nested(item, "category", "name"),
+        get_nested(item, "category", "title"),
+    )
 
     live_value = item.get("is_live")
 
@@ -1406,6 +1431,8 @@ def parse_plapi_match(item, api):
         "externalId": match_id,
         "matchTime": clean(item.get("start_date")),
         "status": "live" if is_live else "",
+        # Sentinel giúp match_sport không tự gán FOOTBALL khi PLAPI thiếu môn.
+        "sport": clean(sport_raw) or "__UNCLASSIFIED__",
         "teams": {
             "home": {
                 "name": clean(home),
@@ -1591,7 +1618,8 @@ def detect_sport(*texts):
 def match_sport(match):
     """Môn của trận: ưu tiên trường do API trả về, sau đó mới đoán theo giải/đội."""
     declared = clean(match.get("sport"))
-    found = detect_sport(declared) if declared else ""
+    strict_unknown = declared.upper() == "__UNCLASSIFIED__"
+    found = detect_sport(declared) if declared and not strict_unknown else ""
 
     if found:
         return found
@@ -1607,7 +1635,12 @@ def match_sport(match):
     if found:
         return found
 
-    # Không nhận ra môn nào và cũng không phải môn ngoài danh sách => nguồn của dự án chủ yếu là bóng đá.
+    # Với PLAPI: nếu API không khai báo môn và tên giải/đội cũng không đủ dấu hiệu,
+    # để trống thay vì gắn nhầm bóng chuyền/bộ môn khác thành bóng đá.
+    if strict_unknown:
+        return ""
+
+    # Các nguồn bóng đá cũ vẫn giữ quy tắc dự phòng hiện tại.
     joined = _fold_text(" ".join([
         match.get("league", {}).get("name", ""),
         teams.get("home", {}).get("name", ""),
