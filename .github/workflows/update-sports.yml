@@ -3,7 +3,7 @@ name: Update Sports M3U + XMLTV EPG
 on:
   workflow_dispatch:
   schedule:
-    # GitHub Actions cron: chạy định kỳ mỗi 2 giờ (UTC).
+    # GitHub Actions cron: chạy định kỳ mỗi 3 giờ.
     - cron: "0 */3 * * *"
   push:
     paths:
