@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   schedule:
     # GitHub Actions cron: chạy định kỳ mỗi 3 giờ.
-    - cron: "0 */3 * * *"
+    - cron: "30 */3 * * *"
   push:
     paths:
       - "config.json"
