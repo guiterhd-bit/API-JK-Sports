@@ -1,10 +1,12 @@
 name: Dispatch sports update 210 minutes after completion
 
 on:
-  schedule:
-    # Check every 5 minutes; dispatch only after 210 minutes from
-    # the last successful sports update completion.
-    - cron: "*/5 * * * *"
+  workflow_run:
+    workflows:
+      - Update Sports M3U + XMLTV EPG
+    types:
+      - completed
+
   workflow_dispatch:
 
 permissions:
@@ -12,83 +14,28 @@ permissions:
   contents: read
 
 concurrency:
-  group: sports-update-interval-check
+  group: sports-update-210m-timer
   cancel-in-progress: false
 
 jobs:
-  check-and-dispatch:
+  wait-and-dispatch:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 240
+
     steps:
-      - name: Dispatch update when 210 minutes are due
+      - name: Wait 210 minutes after successful completion
+        run: |
+          echo "Starting the 210-minute timer after updater completion."
+          sleep 12600
+          echo "210 minutes elapsed."
+
+      - name: Dispatch the next sports update
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPOSITORY: ${{ github.repository }}
-          BRANCH: main
         run: |
-          python - <<'PY'
-          import json
-          import os
-          import sys
-          import urllib.request
-          from datetime import datetime, timezone, timedelta
-
-          repo = os.environ["REPOSITORY"]
-          token = os.environ["GH_TOKEN"]
-          workflow = "update-sports.yml"
-          api = f"https://api.github.com/repos/{repo}/actions/workflows/{workflow}/runs?per_page=100"
-
-          def request(url, method="GET", data=None):
-              body = None if data is None else json.dumps(data).encode()
-              req = urllib.request.Request(
-                  url,
-                  data=body,
-                  method=method,
-                  headers={
-                      "Accept": "application/vnd.github+json",
-                      "Authorization": f"Bearer {token}",
-                      "X-GitHub-Api-Version": "2022-11-28",
-                      "Content-Type": "application/json",
-                  },
-              )
-              with urllib.request.urlopen(req, timeout=30) as response:
-                  return json.loads(response.read().decode()) if response.status != 204 else None
-
-          result = request(api)
-          runs = result.get("workflow_runs", [])
-
-          active = [
-              run for run in runs
-              if run.get("status") in ("queued", "in_progress", "waiting", "requested", "pending")
-          ]
-          if active:
-              print("A sports update is already queued or running; do not dispatch another.")
-              sys.exit(0)
-
-          successful = [
-              run for run in runs
-              if run.get("status") == "completed"
-              and run.get("conclusion") == "success"
-              and run.get("completed_at")
-          ]
-          if not successful:
-              print("No successful sports update found yet; waiting for a successful run.")
-              sys.exit(0)
-
-          last_run = max(successful, key=lambda run: run["completed_at"])
-          completed_at = datetime.fromisoformat(last_run["completed_at"].replace("Z", "+00:00"))
-          now = datetime.now(timezone.utc)
-          elapsed = now - completed_at
-          interval = timedelta(minutes=210)
-
-          print(f"Last successful update completed at: {completed_at.isoformat()}")
-          print(f"Elapsed since completion: {elapsed}")
-          if elapsed < interval:
-              remaining = interval - elapsed
-              print(f"Not due yet. Remaining: {remaining}")
-              sys.exit(0)
-
-          dispatch_url = f"https://api.github.com/repos/{repo}/actions/workflows/{workflow}/dispatches"
-          request(dispatch_url, method="POST", data={"ref": os.environ["BRANCH"]})
-          print("210 minutes have elapsed since the last successful completion. Dispatched update.")
-          PY
+          curl --fail-with-body --silent --show-error             -X POST             -H "Accept: application/vnd.github+json"             -H "Authorization: Bearer $GH_TOKEN"             -H "X-GitHub-Api-Version: 2022-11-28"             "https://api.github.com/repos/$REPOSITORY/actions/workflows/update-sports.yml/dispatches"             -d '{"ref":"main"}'
+          echo "Next sports update has been dispatched."
