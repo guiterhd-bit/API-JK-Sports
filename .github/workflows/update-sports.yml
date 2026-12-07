@@ -2,6 +2,11 @@ name: Update Sports M3U + XMLTV EPG
 
 on:
   workflow_dispatch:
+  schedule:
+    # 160 phút = 2h40. 1440 phút/ngày chia hết cho 160 => 9 lần/ngày, khoảng cách luôn đúng 160 phút (giờ UTC)
+    - cron: "0 0,8,16 * * *"    # 00:00, 08:00, 16:00 UTC
+    - cron: "40 2,10,18 * * *"  # 02:40, 10:40, 18:40 UTC
+    - cron: "20 5,13,21 * * *"  # 05:20, 13:20, 21:20 UTC
   push:
     paths:
       - "config.json"
@@ -50,5 +55,6 @@ jobs:
             echo "Không có thay đổi để commit."
           else
             git commit -m "chore: update sports playlist and EPG"
+            git pull --rebase origin "${GITHUB_REF_NAME}"
             git push
           fi
