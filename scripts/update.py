@@ -343,6 +343,188 @@ def request_json(
     raise RuntimeError("Không thể kết nối API")
 
 
+
+def request_text(url, headers=None, timeout=None):
+    'Tải HTML/text, dùng để lấy nonce mới từ trang Highlight.'
+    request_headers = dict(headers or {})
+    request_headers.setdefault("User-Agent", "MHD-Sports/3.0")
+
+    for attempt in range(RETRIES + 1):
+        try:
+            req = urllib.request.Request(url, headers=request_headers, method="GET")
+            with urllib.request.urlopen(
+                req,
+                timeout=timeout or TIMEOUT,
+                context=SSL_CONTEXT
+            ) as response:
+                return response.read().decode("utf-8", errors="replace")
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            if attempt < RETRIES:
+                time.sleep(retry_delay(attempt=attempt))
+                continue
+            raise RuntimeError("Không tải được trang lấy nonce Highlight: {}".format(exc))
+
+    raise RuntimeError("Không tải được trang lấy nonce Highlight")
+
+
+def extract_highlight_nonce(page_html, action="dv2_highlights_football"):
+    'Tìm nonce trong HTML/script của trang Highlight; ưu tiên nonce gần action.'
+    if not page_html:
+        return ""
+
+    # Các dạng phổ biến: nonce: "...", nonce='...', "nonce":"..."
+    patterns = [
+        r"""["']nonce["']\s*[:=]\s*["']([A-Za-z0-9_-]{6,})["']""",
+        r"""\bnonce\s*[:=]\s*["']([A-Za-z0-9_-]{6,})["']""",
+        r"""["']_ajax_nonce["']\s*[:=]\s*["']([A-Za-z0-9_-]{6,})["']""",
+        r"""data-nonce=["']([A-Za-z0-9_-]{6,})["']""",
+        r"""_ajax_nonce\s*[:=]\s*["']?([A-Za-z0-9_-]{6,})"""
+    ]
+
+    # Thường nonce và action nằm cùng một đoạn cấu hình JS.
+    action_pos = page_html.find(action)
+    if action_pos >= 0:
+        window = page_html[max(0, action_pos - 2500):action_pos + 5000]
+        for pattern in patterns:
+            match = re.search(pattern, window, re.I)
+            if match:
+                return match.group(1)
+
+    for pattern in patterns:
+        match = re.search(pattern, page_html, re.I)
+        if match:
+            return match.group(1)
+
+    return ""
+
+
+def fetch_luongson_highlights(settings):
+    'Lấy danh mục Highlight độc lập, phân trang bằng page/size.'
+    headers = dict(settings.get("headers") or {})
+    page_url = settings.get("page_url", "https://luongson8.org/highlights/")
+    nonce = clean(settings.get("nonce"))
+
+    # Không đóng đinh nonce lấy từ DevTools vì WordPress có thể thay nonce.
+    if page_url:
+        page_html = request_text(page_url, {
+            "User-Agent": headers.get("User-Agent", "Mozilla/5.0"),
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+        })
+        nonce = extract_highlight_nonce(page_html, settings.get("action", "dv2_highlights_football")) or nonce
+
+    if not nonce:
+        raise RuntimeError("Không tìm thấy nonce của API Highlight trong trang /highlights/")
+
+    ajax_url = settings.get("ajax_url", "https://luongson8.org/wp-admin/admin-ajax.php")
+    action = settings.get("action", "dv2_highlights_football")
+    page_key = settings.get("page_param", "page")
+    size_key = settings.get("size_param", "size")
+    size = int(settings.get("page_size", 20))
+    max_pages = int(settings.get("max_pages", 60))
+    all_items, seen = [], set()
+    total_pages = max_pages
+
+    for page in range(1, max_pages + 1):
+        form = {
+            "action": action,
+            "nonce": nonce,
+            page_key: page,
+            size_key: size
+        }
+        payload = request_json(
+            ajax_url,
+            method="POST",
+            headers=headers,
+            body=urllib.parse.urlencode(form)
+        )
+
+        if not isinstance(payload, dict) or payload.get("code") not in (1000, "1000", None):
+            raise RuntimeError("API Highlight trả response không hợp lệ ở trang {}: {}".format(page, str(payload)[:240]))
+
+        result = payload.get("result") or {}
+        chunk = result.get("data") if isinstance(result, dict) else None
+        if not isinstance(chunk, list):
+            raise RuntimeError("Không tìm thấy result.data trong response Highlight trang {}".format(page))
+
+        try:
+            total_pages = min(max_pages, int(result.get("totalPages") or total_pages))
+        except (TypeError, ValueError):
+            pass
+
+        for item in chunk:
+            if not isinstance(item, dict):
+                continue
+            item_id = clean(item.get("id")) or clean(item.get("urlM3u8")) or clean(item.get("url"))
+            if item_id and item_id in seen:
+                continue
+            if item_id:
+                seen.add(item_id)
+            all_items.append(item)
+
+        log.info("Highlight: trang %s/%s, nhận %s mục", page, total_pages, len(chunk))
+        if page >= total_pages or not chunk:
+            break
+
+    return all_items
+
+
+def generate_highlight_m3u(items):
+    'Xuất playlist Highlight riêng; tuyệt đối không gộp vào thethao.m3u/EPG.'
+    lines = ["#EXTM3U"]
+    seen_urls = set()
+
+    def attr(value):
+        return clean(value).replace('"', "'").replace("\r", " ").replace("\n", " ")
+
+    for item in items:
+        url = clean(first_value(item.get("urlM3u8"), item.get("url")))
+        if not url or url in seen_urls:
+            continue
+        seen_urls.add(url)
+
+        title = clean(first_value(item.get("title"), "{} vs {}".format(
+            clean(item.get("homeName")), clean(item.get("awayName"))
+        ))) or "Highlight"
+        home = clean(item.get("homeName"))
+        away = clean(item.get("awayName"))
+        league = clean(item.get("competitionName"))
+        thumbnail = clean(item.get("thumbnail"))
+        home_logo = clean(item.get("homeLogo"))
+        away_logo = clean(item.get("awayLogo"))
+        league_logo = clean(item.get("competitionLogo"))
+        match_time = ""
+        epoch = item.get("matchTimeEpoch")
+        try:
+            timestamp = float(epoch)
+            if timestamp > 9999999999:
+                timestamp /= 1000
+            match_time = datetime.fromtimestamp(timestamp, tz=timezone.utc).astimezone(VN_TZ).strftime("%Y%m%d%H%M%S +0700")
+        except (TypeError, ValueError, OverflowError, OSError):
+            pass
+
+        attrs = [
+            'tvg-id="{}"'.format(attr(item.get("id"))),
+            'tvg-name="{}"'.format(attr(title)),
+            'tvg-logo="{}"'.format(attr(thumbnail)),
+            'group-title="Highlight"',
+            'x-category="highlight"',
+            'x-match-id="{}"'.format(attr(item.get("matchId"))),
+            'x-home-name="{}"'.format(attr(home)),
+            'x-away-name="{}"'.format(attr(away)),
+            'x-home-logo="{}"'.format(attr(home_logo)),
+            'x-away-logo="{}"'.format(attr(away_logo)),
+            'x-league="{}"'.format(attr(league)),
+            'x-league-logo="{}"'.format(attr(league_logo))
+        ]
+        if match_time:
+            attrs.append('x-match-time="{}"'.format(match_time))
+
+        lines.append('#EXTINF:-1 {} ,{}'.format(" ".join(attrs), title))
+        lines.append(url)
+
+    return "\n".join(lines) + "\n"
+
+
 # ============================================================
 # DATA EXTRACTION
 # ============================================================
@@ -2943,11 +3125,35 @@ def merge_stale_epg(epg_text, stale_ids):
     )
 
 
+
+def update_highlights():
+    settings = CONFIG.get("highlight") or {}
+    if not settings.get("enabled", False):
+        log.info("Danh mục Highlight đang tắt.")
+        return True
+
+    output_path = ROOT / settings.get("output_file", "highlight.m3u")
+    try:
+        items = fetch_luongson_highlights(settings)
+        if not items:
+            raise RuntimeError("API Highlight không trả về mục nào; giữ nguyên file cũ.")
+        playlist = generate_highlight_m3u(items)
+        atomic_write(output_path, playlist)
+        log.info("Đã tạo %s (%s video Highlight)", output_path.name, len(items))
+        return True
+    except Exception as exc:
+        log.error("Highlight: %s. Giữ nguyên dữ liệu Highlight hiện có.", exc)
+        return False
+
+
 # ============================================================
 # MAIN UPDATE
 # ============================================================
 
 def main():
+    # Cập nhật Highlight độc lập, không phụ thuộc tình trạng API trận trực tiếp.
+    update_highlights()
+
     apis = [
         api for api in CONFIG.get("apis", [])
         if api.get("enabled", True)
