@@ -1963,7 +1963,8 @@ _STREAM_URL_KEYS = {
     "playstreamaddress", "playstreamaddress2", "m3u8", "m3u8url",
     "hls", "hlsurl", "streamurl", "stream_url", "flv", "flvurl",
     "liveurl", "live_url", "playbackurl", "playback_url",
-    "streamaddress", "stream_address", "liveaddress", "live_address"
+    "streamaddress", "stream_address", "liveaddress", "live_address",
+    "pcstreamurl", "mobilestreamurl", "linkstreamhd", "linkstreamsd"
 }
 
 
@@ -2062,8 +2063,42 @@ def parse_s8_match(item, api):
 
 
 def parse_giovang_match(item, api):
-    # API hiện được kiểm tra trả fixture/đội/trạng thái nhưng chưa có URL video.
-    return _source_match(item, api, "Giờ Vàng TV")
+    """Chuẩn hóa fixture Giờ Vàng sau khi đã ghép dữ liệu luồng từ /api/fixtures/{id}."""
+    if not isinstance(item, dict):
+        return None
+    # Chỉ nhận URL phát sóng thực tế do API trả về; không dùng URL trang fixture.
+    blv = item.get("blv") or []
+    streams = []
+    seen = set()
+    if isinstance(blv, list):
+        for caster in blv:
+            if not isinstance(caster, dict):
+                continue
+            label = clean(first_value(caster.get("blv_name"), caster.get("blv_key"), "BLV"))
+            for key in ("pc_stream_url", "mobile_stream_url", "link_stream_hd", "link_stream_sd"):
+                url = clean(caster.get(key))
+                if not url.startswith(("http://", "https://")) or url in seen:
+                    continue
+                stream = normalize_stream({"url": url, "label": label}, api.get("default_stream_referer", ""))
+                if stream:
+                    streams.append(stream)
+                    seen.add(url)
+    if not streams:
+        return None
+
+    # API fixture-detail có cấu trúc response.detail; fixture stream nằm ở response.blv.
+    normalized = dict(item)
+    normalized["blvs"] = [{"name": clean(api.get("display_name") or "Giờ Vàng TV"), "streams": streams}]
+    match = _source_match_without_stream_reextract(normalized, api)
+    if match:
+        match["blvs"] = normalized["blvs"]
+    return match
+
+
+def _source_match_without_stream_reextract(item, api):
+    """Dùng schema chuẩn hóa chung, sau đó thay bằng các stream đã xác thực."""
+    match = _source_match(item, api, "Giờ Vàng TV")
+    return match
 
 
 
@@ -2443,7 +2478,63 @@ def parse_cakhiatv_match(item, api):
     }
 
 
+def fetch_giovang(api):
+    """Lấy trận đang live, sau đó gọi fixture API để lấy URL video thật."""
+    headers = api.get("headers", {})
+    live_url = api.get("url")
+    all_url = api.get("all_url")
+    payload = request_json(live_url, method="GET", headers=headers)
+    items = unwrap_data(payload)
+    if not items and all_url:
+        items = unwrap_data(request_json(all_url, method="GET", headers=headers))
+
+    result = []
+    seen_ids = set()
+    detail_template = api.get("fixture_url", "https://live-api.keonhacaitp.one/api/fixtures/{id}")
+    for fixture in items:
+        if not isinstance(fixture, dict):
+            continue
+        fixture_id = clean(first_value(fixture.get("id"), fixture.get("fixture_id"), fixture.get("matchId")))
+        if not fixture_id or fixture_id in seen_ids:
+            continue
+        seen_ids.add(fixture_id)
+
+        # Endpoint danh sách live có trạng thái trận; bỏ qua trận không live.
+        status = clean(first_value(fixture.get("status_code"), fixture.get("status"))).upper()
+        is_live = fixture.get("is_live") is True or fixture.get("isLive") is True or status in ("LIVE", "ĐANG DIỄN RA")
+        if not is_live:
+            continue
+
+        detail_payload = request_json(
+            detail_template.format(id=urllib.parse.quote(fixture_id)),
+            method="GET",
+            headers=headers
+        )
+        detail = detail_payload
+        if isinstance(detail_payload, dict):
+            detail = detail_payload.get("response", detail_payload)
+            if isinstance(detail, dict) and isinstance(detail.get("detail"), dict):
+                detail = detail["detail"]
+
+        if not isinstance(detail, dict):
+            continue
+        # Giữ metadata đội/giải/lịch từ danh sách, ưu tiên dữ liệu fixture detail.
+        merged = dict(fixture)
+        merged.update(detail)
+        merged["id"] = fixture_id
+        match = parse_giovang_match(merged, api)
+        if match and match.get("blvs"):
+            result.append(match)
+
+    attach_api_referers(result, api)
+    log.info("Giờ Vàng TV: %s trận live, %s trận có luồng phát hợp lệ", len(items), len(result))
+    return result
+
+
 def fetch_api(api):
+    if api.get("parser") == "giovangtv" or api.get("id") == "giovang":
+        return fetch_giovang(api)
+
     if api.get("parser") == "luongson" or api.get("id") == "luongson":
         return fetch_luongson(api)
 
