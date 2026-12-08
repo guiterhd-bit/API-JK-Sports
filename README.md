@@ -12,7 +12,8 @@ sport-api/
 ├── scripts/
 │   └── update.py
 ├── config.json
-├── thethao.m3u          # Playlist tổng, được cập nhật trực tiếp tại đây
+├── thethao.m3u          # Playlist tổng các trận trực tiếp
+├── highlight.m3u        # Danh mục video Highlight độc lập
 ├── epg.xml              # Dữ liệu XMLTV
 ├── referer_cache.json   # Cache Referer tự dò theo hostname
 └── logos/               # Logo tĩnh (nếu dự án cần dùng)
@@ -22,7 +23,8 @@ Không cần repository thứ hai, token truy cập repository khác, playlist r
 
 ## Playlist đầu ra
 
-- `thethao.m3u`: chứa các luồng hợp lệ được tổng hợp từ tất cả API đang bật. Thông tin nhà đài được gắn trực tiếp vào từng mục playlist để ứng dụng có thể phân loại/lọc.
+- `thethao.m3u`: chứa các luồng trận đấu trực tiếp được tổng hợp từ các API nhà đài.
+- `highlight.m3u`: danh mục video Highlight riêng từ Lương Sơn TV, có metadata đội bóng, giải đấu, thumbnail và thời gian. File này không được gộp vào `thethao.m3u` hoặc `epg.xml`.
 - `epg.xml`: dữ liệu XMLTV, gồm kênh và lịch chương trình/trận đấu.
 - `referer_cache.json`: lưu kết quả tự dò Referer theo hostname.
 
@@ -80,6 +82,7 @@ Thay `USERNAME` bằng tên tài khoản GitHub mới và `REPOSITORY` bằng t�
 
 ```text
 https://raw.githubusercontent.com/USERNAME/REPOSITORY/main/thethao.m3u
+https://raw.githubusercontent.com/USERNAME/REPOSITORY/main/highlight.m3u
 https://raw.githubusercontent.com/USERNAME/REPOSITORY/main/epg.xml
 ```
 

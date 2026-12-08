@@ -204,5 +204,27 @@
     "blvs",
     "blvs_bonglau",
     "blvs_nguoitho"
-  ]
+  ],
+  "highlight": {
+    "enabled": true,
+    "name": "LuongSonTV Highlight",
+    "page_url": "https://luongson8.org/highlights/",
+    "ajax_url": "https://luongson8.org/wp-admin/admin-ajax.php",
+    "action": "dv2_highlights_football",
+    "nonce": "5e65fc04ea",
+    "page_param": "page",
+    "size_param": "size",
+    "page_size": 20,
+    "max_pages": 60,
+    "output_file": "highlight.m3u",
+    "headers": {
+      "Accept": "application/json, text/javascript, */*; q=0.01",
+      "Accept-Language": "vi-VN,vi;q=0.9,fr-FR;q=0.8,fr;q=0.7,en-US;q=0.6,en;q=0.5",
+      "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+      "Origin": "https://luongson8.org",
+      "Referer": "https://luongson8.org/highlights/",
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      "X-Requested-With": "XMLHttpRequest"
+    }
+  }
 }
