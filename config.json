@@ -135,29 +135,33 @@
       }
     },
     {
-      "name": "Bong69TV",
-      "id": "bong69",
-      "display_name": "Bóng 69 TV",
+      "name": "LuongSonTV",
+      "id": "luongson",
+      "display_name": "Lương Sơn TV",
       "logo": "",
+      "playlist_file": "thethao-luongson.m3u",
       "enabled": true,
       "method": "GET",
-      "url": "https://bongtvrtm.com/gateway-api/sp/sports/v3/anon/match/global",
-      "parser": "bong69tv",
-      "params": {
-        "pageNo": 1,
-        "pageSize": 10
-      },
-      "pagination": {
-        "enabled": false
-      },
+      "url": "https://luongson8.org/api/dv2-streaming-plugin/streams-range",
+      "parser": "luongson",
       "headers": {
-        "Accept": "application/json",
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-        "Referer": "https://bongtvrtm.com/",
-        "Origin": "https://bongtvrtm.com"
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7",
+        "Origin": "https://luongson8.org",
+        "Referer": "https://luongson8.org/",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+        "X-Requested-With": "XMLHttpRequest"
       },
-      "stream_referer": "https://bongtvrtm.com/",
-      "referer_self_origin": false
+      "date_range_days_before": 1,
+      "date_range_days_after": 1,
+      "page_size": 33,
+      "max_pages": 30,
+      "stream_referer": "https://luongson8.org/",
+      "stream_format_priority": [
+        "linkHls",
+        "url",
+        "linkFlv"
+      ]
     },
     {
       "name": "ChoangTV",
