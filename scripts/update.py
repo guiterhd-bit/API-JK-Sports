@@ -343,188 +343,6 @@ def request_json(
     raise RuntimeError("Không thể kết nối API")
 
 
-
-def request_text(url, headers=None, timeout=None):
-    'Tải HTML/text, dùng để lấy nonce mới từ trang Highlight.'
-    request_headers = dict(headers or {})
-    request_headers.setdefault("User-Agent", "MHD-Sports/3.0")
-
-    for attempt in range(RETRIES + 1):
-        try:
-            req = urllib.request.Request(url, headers=request_headers, method="GET")
-            with urllib.request.urlopen(
-                req,
-                timeout=timeout or TIMEOUT,
-                context=SSL_CONTEXT
-            ) as response:
-                return response.read().decode("utf-8", errors="replace")
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-            if attempt < RETRIES:
-                time.sleep(retry_delay(attempt=attempt))
-                continue
-            raise RuntimeError("Không tải được trang lấy nonce Highlight: {}".format(exc))
-
-    raise RuntimeError("Không tải được trang lấy nonce Highlight")
-
-
-def extract_highlight_nonce(page_html, action="dv2_highlights_football"):
-    'Tìm nonce trong HTML/script của trang Highlight; ưu tiên nonce gần action.'
-    if not page_html:
-        return ""
-
-    # Các dạng phổ biến: nonce: "...", nonce='...', "nonce":"..."
-    patterns = [
-        r"""["']nonce["']\s*[:=]\s*["']([A-Za-z0-9_-]{6,})["']""",
-        r"""\bnonce\s*[:=]\s*["']([A-Za-z0-9_-]{6,})["']""",
-        r"""["']_ajax_nonce["']\s*[:=]\s*["']([A-Za-z0-9_-]{6,})["']""",
-        r"""data-nonce=["']([A-Za-z0-9_-]{6,})["']""",
-        r"""_ajax_nonce\s*[:=]\s*["']?([A-Za-z0-9_-]{6,})"""
-    ]
-
-    # Thường nonce và action nằm cùng một đoạn cấu hình JS.
-    action_pos = page_html.find(action)
-    if action_pos >= 0:
-        window = page_html[max(0, action_pos - 2500):action_pos + 5000]
-        for pattern in patterns:
-            match = re.search(pattern, window, re.I)
-            if match:
-                return match.group(1)
-
-    for pattern in patterns:
-        match = re.search(pattern, page_html, re.I)
-        if match:
-            return match.group(1)
-
-    return ""
-
-
-def fetch_luongson_highlights(settings):
-    'Lấy danh mục Highlight độc lập, phân trang bằng page/size.'
-    headers = dict(settings.get("headers") or {})
-    page_url = settings.get("page_url", "https://luongson8.org/highlights/")
-    nonce = clean(settings.get("nonce"))
-
-    # Không đóng đinh nonce lấy từ DevTools vì WordPress có thể thay nonce.
-    if page_url:
-        page_html = request_text(page_url, {
-            "User-Agent": headers.get("User-Agent", "Mozilla/5.0"),
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-        })
-        nonce = extract_highlight_nonce(page_html, settings.get("action", "dv2_highlights_football")) or nonce
-
-    if not nonce:
-        raise RuntimeError("Không tìm thấy nonce của API Highlight trong trang /highlights/")
-
-    ajax_url = settings.get("ajax_url", "https://luongson8.org/wp-admin/admin-ajax.php")
-    action = settings.get("action", "dv2_highlights_football")
-    page_key = settings.get("page_param", "page")
-    size_key = settings.get("size_param", "size")
-    size = int(settings.get("page_size", 20))
-    max_pages = int(settings.get("max_pages", 60))
-    all_items, seen = [], set()
-    total_pages = max_pages
-
-    for page in range(1, max_pages + 1):
-        form = {
-            "action": action,
-            "nonce": nonce,
-            page_key: page,
-            size_key: size
-        }
-        payload = request_json(
-            ajax_url,
-            method="POST",
-            headers=headers,
-            body=urllib.parse.urlencode(form)
-        )
-
-        if not isinstance(payload, dict) or payload.get("code") not in (1000, "1000", None):
-            raise RuntimeError("API Highlight trả response không hợp lệ ở trang {}: {}".format(page, str(payload)[:240]))
-
-        result = payload.get("result") or {}
-        chunk = result.get("data") if isinstance(result, dict) else None
-        if not isinstance(chunk, list):
-            raise RuntimeError("Không tìm thấy result.data trong response Highlight trang {}".format(page))
-
-        try:
-            total_pages = min(max_pages, int(result.get("totalPages") or total_pages))
-        except (TypeError, ValueError):
-            pass
-
-        for item in chunk:
-            if not isinstance(item, dict):
-                continue
-            item_id = clean(item.get("id")) or clean(item.get("urlM3u8")) or clean(item.get("url"))
-            if item_id and item_id in seen:
-                continue
-            if item_id:
-                seen.add(item_id)
-            all_items.append(item)
-
-        log.info("Highlight: trang %s/%s, nhận %s mục", page, total_pages, len(chunk))
-        if page >= total_pages or not chunk:
-            break
-
-    return all_items
-
-
-def generate_highlight_m3u(items):
-    'Xuất playlist Highlight riêng; tuyệt đối không gộp vào thethao.m3u/EPG.'
-    lines = ["#EXTM3U"]
-    seen_urls = set()
-
-    def attr(value):
-        return clean(value).replace('"', "'").replace("\r", " ").replace("\n", " ")
-
-    for item in items:
-        url = clean(first_value(item.get("urlM3u8"), item.get("url")))
-        if not url or url in seen_urls:
-            continue
-        seen_urls.add(url)
-
-        title = clean(first_value(item.get("title"), "{} vs {}".format(
-            clean(item.get("homeName")), clean(item.get("awayName"))
-        ))) or "Highlight"
-        home = clean(item.get("homeName"))
-        away = clean(item.get("awayName"))
-        league = clean(item.get("competitionName"))
-        thumbnail = clean(item.get("thumbnail"))
-        home_logo = clean(item.get("homeLogo"))
-        away_logo = clean(item.get("awayLogo"))
-        league_logo = clean(item.get("competitionLogo"))
-        match_time = ""
-        epoch = item.get("matchTimeEpoch")
-        try:
-            timestamp = float(epoch)
-            if timestamp > 9999999999:
-                timestamp /= 1000
-            match_time = datetime.fromtimestamp(timestamp, tz=timezone.utc).astimezone(VN_TZ).strftime("%Y%m%d%H%M%S +0700")
-        except (TypeError, ValueError, OverflowError, OSError):
-            pass
-
-        attrs = [
-            'tvg-id="{}"'.format(attr(item.get("id"))),
-            'tvg-name="{}"'.format(attr(title)),
-            'tvg-logo="{}"'.format(attr(thumbnail)),
-            'group-title="Highlight"',
-            'x-category="highlight"',
-            'x-match-id="{}"'.format(attr(item.get("matchId"))),
-            'x-home-name="{}"'.format(attr(home)),
-            'x-away-name="{}"'.format(attr(away)),
-            'x-home-logo="{}"'.format(attr(home_logo)),
-            'x-away-logo="{}"'.format(attr(away_logo)),
-            'x-league="{}"'.format(attr(league)),
-            'x-league-logo="{}"'.format(attr(league_logo))
-        ]
-        if match_time:
-            attrs.append('x-match-time="{}"'.format(match_time))
-
-        lines.append('#EXTINF:-1 {} ,{}'.format(" ".join(attrs), title))
-        lines.append(url)
-
-    return "\n".join(lines) + "\n"
-
-
 # ============================================================
 # DATA EXTRACTION
 # ============================================================
@@ -2419,105 +2237,6 @@ def parse_bong69_match(item, api):
     }
 
 
-
-def parse_luongson_match(item, api):
-    """Chuẩn hóa fixture và các link BLV từ API streams-range."""
-    if not isinstance(item, dict):
-        return None
-
-    teams = item.get("teams") or {}
-    home = teams.get("home") or {}
-    away = teams.get("away") or {}
-    league = item.get("league") or {}
-    livestream = item.get("livestream") or {}
-
-    home_name = clean(home.get("name")) or "Đội nhà"
-    away_name = clean(away.get("name")) or "Đội khách"
-    status = clean(item.get("status"))
-    kickoff = clean(item.get("kickoff"))
-
-    # API chỉ cung cấp link phát thực tế cho các trận livestream.available=true.
-    links = livestream.get("links") or []
-    streams_by_commentator = {}
-    seen_urls = set()
-    priority = api.get("stream_format_priority") or ["linkHls", "url", "linkFlv"]
-    referer = clean(api.get("stream_referer") or api.get("headers", {}).get("Referer"))
-
-    for link in links:
-        if not isinstance(link, dict):
-            continue
-        if link.get("isStreaming") is False:
-            continue
-
-        url = ""
-        selected_format = ""
-        for field in priority:
-            candidate = clean(link.get(field))
-            if candidate.startswith(("http://", "https://")):
-                url = candidate
-                selected_format = field
-                break
-
-        if not url or url in seen_urls:
-            continue
-        seen_urls.add(url)
-
-        commentator = clean(link.get("commentator")) or "Lương Sơn TV"
-        stream = normalize_stream(
-            {
-                "url": url,
-                "label": selected_format or "HLS",
-                "headers": {"Referer": referer} if referer else {}
-            },
-            referer
-        )
-        if stream:
-            streams_by_commentator.setdefault(commentator, []).append(stream)
-
-    # available=false thường là link placeholder chưa phát; không đưa vào playlist.
-    if livestream.get("available") is False:
-        streams_by_commentator = {}
-
-    blvs = [
-        {"name": commentator, "streams": streams}
-        for commentator, streams in streams_by_commentator.items()
-        if streams
-    ]
-
-    score_data = item.get("score") or {}
-    fulltime = score_data.get("fulltime") or {}
-    score = ""
-    if status and status.lower() not in ("not started", "upcoming", "scheduled"):
-        h_score = fulltime.get("home")
-        a_score = fulltime.get("away")
-        if h_score is not None and a_score is not None:
-            score = "{}-{}".format(h_score, a_score)
-
-    return {
-        "externalId": clean(first_value(item.get("match_id"), item.get("slug"))),
-        "matchTime": kickoff,
-        "status": status,
-        "currentMinutes": clean(item.get("currentMinutes")),
-        "score": score,
-        "sport": "FOOTBALL",
-        "teams": {
-            "home": {
-                "name": home_name,
-                "logo": clean(home.get("logo"))
-            },
-            "away": {
-                "name": away_name,
-                "logo": clean(away.get("logo"))
-            }
-        },
-        "league": {
-            "name": clean(league.get("name")) or "Bóng đá",
-            "logo": clean(league.get("logo"))
-        },
-        "blvs": blvs
-    }
-
-
 def parse_tieulam_items(items, api):
     """Tiểu Lâm trả các event _id chứa streamers[]; không có tên hai đội.
     Mỗi streamer có videoUrl nên tạo một entry riêng, không tự bịa tên trận.
@@ -2585,77 +2304,162 @@ def fetch_get_paginated(api):
     return all_items
 
 
-def fetch_luongson(api):
-    """Lấy lịch trận Lương Sơn TV theo khoảng ngày và phân trang."""
+
+# ============================================================
+# CAKHIA TV
+# ============================================================
+
+def fetch_cakhiatv(api):
+    """Lấy lịch và link phát Cà Khịa TV theo khoảng ngày."""
     today = datetime.now(VN_TZ).date()
-    date_from = today - timedelta(days=int(api.get("date_range_days_before", 1)))
-    date_to = today + timedelta(days=int(api.get("date_range_days_after", 1)))
-    page_size = int(api.get("page_size", 33))
-    max_pages = int(api.get("max_pages", 30))
+    date_params = api.get("date_range_params") or {}
+    from_param = clean(date_params.get("from")) or "from"
+    to_param = clean(date_params.get("to")) or "to"
+    page_param = clean((api.get("pagination") or {}).get("page_param")) or "page"
+    size_param = clean((api.get("pagination") or {}).get("page_size_param")) or "pageSize"
+    page_size = int((api.get("pagination") or {}).get("page_size", 100))
+    max_pages = int((api.get("pagination") or {}).get("max_pages", 20))
+    start_page = int((api.get("pagination") or {}).get("start_page", 1))
 
-    all_items = []
-    seen = set()
+    all_matches = []
     total_pages = max_pages
-
-    for page in range(1, max_pages + 1):
+    for page in range(start_page, start_page + max_pages):
         params = {
-            "from": date_from.isoformat(),
-            "to": date_to.isoformat(),
-            "page": page,
-            "pageSize": page_size
+            from_param: today.strftime("%Y-%m-%d"),
+            to_param: (today + timedelta(days=1)).strftime("%Y-%m-%d"),
+            page_param: page,
+            size_param: page_size
         }
         payload = request_json(
             api["url"],
-            method="GET",
+            method=api.get("method", "GET"),
             headers=api.get("headers", {}),
             params=params
         )
-        if not isinstance(payload, dict) or payload.get("status") != "success":
-            raise RuntimeError(
-                "Lương Sơn TV trả response không hợp lệ ở trang {}: {}".format(
-                    page, str(payload)[:240]
-                )
-            )
+        data = payload.get("data", {}) if isinstance(payload, dict) else {}
+        rows = data.get("matches_by_date", []) if isinstance(data, dict) else []
+        if not isinstance(rows, list) or not rows:
+            break
+        all_matches.extend(rows)
 
-        pagination = payload.get("pagination") or {}
-        chunk = payload.get("matches_by_date")
-        if not isinstance(chunk, list):
-            raise RuntimeError(
-                "Không tìm thấy matches_by_date trong response Lương Sơn TV trang {}".format(page)
-            )
-
+        pagination = payload.get("pagination") or data.get("pagination") or {}
         try:
-            total_pages = min(max_pages, int(pagination.get("totalPages") or total_pages))
+            total_pages = int(pagination.get("totalPages", page))
         except (TypeError, ValueError):
-            pass
-
-        for item in chunk:
-            if not isinstance(item, dict):
-                continue
-            key = clean(first_value(item.get("match_id"), item.get("slug")))
-            if key and key in seen:
-                continue
-            if key:
-                seen.add(key)
-            all_items.append(item)
-
-        log.info(
-            "Lương Sơn TV: trang %s/%s, nhận %s trận",
-            page, total_pages, len(chunk)
-        )
-        if not chunk or page >= total_pages:
+            total_pages = page
+        if page >= total_pages:
             break
 
-    return all_items
+    # Một số trận có lịch nhưng chưa nhúng link trong streams-range.
+    # Chỉ gọi API chi tiết cho các trận thiếu link để tránh tạo 51 request mỗi lượt.
+    detail_url = clean(api.get("detail_url"))
+    if detail_url:
+        detail_param = clean(api.get("detail_id_param")) or "id"
+        for match in all_matches:
+            live = match.get("livestream") or {}
+            links = live.get("links") or []
+            has_url = any(
+                isinstance(link, dict) and first_value(
+                    link.get("linkHls"), link.get("url"), link.get("linkFlv")
+                )
+                for link in links
+            )
+            if has_url:
+                continue
+            match_id = clean(first_value(match.get("match_id"), match.get("id")))
+            if not match_id:
+                continue
+            try:
+                detail = request_json(
+                    detail_url,
+                    method="GET",
+                    headers=api.get("headers", {}),
+                    params={detail_param: match_id}
+                )
+                detail_data = detail.get("data", detail) if isinstance(detail, dict) else {}
+                if isinstance(detail_data, dict) and (detail_data.get("livestream") or {}).get("links"):
+                    match["livestream"] = detail_data["livestream"]
+            except Exception as exc:
+                log.warning("Cà Khịa TV: không lấy được chi tiết trận %s: %s",
+                            match_id, exc)
+
+    log.info("Cà Khịa TV: nhận %s trận trong khoảng %s đến %s",
+             len(all_matches), today, today + timedelta(days=1))
+    return all_matches
+
+
+def parse_cakhiatv_match(item, api):
+    if not isinstance(item, dict):
+        return None
+
+    home = get_nested(item, "teams", "home") or {}
+    away = get_nested(item, "teams", "away") or {}
+    league = item.get("league") or {}
+    livestream = item.get("livestream") or {}
+    links = livestream.get("links") or []
+    streams = []
+
+    for link in links:
+        if not isinstance(link, dict):
+            continue
+        # linkHls là URL HLS có token; url là phương án dự phòng.
+        url = first_value(link.get("linkHls"), link.get("url"), link.get("linkFlv"))
+        normalized = normalize_stream({
+            "url": url,
+            "label": first_value(link.get("commentator"), "Live"),
+            "headers": link.get("headers") or {}
+        }, api.get("default_stream_referer", ""))
+        if normalized:
+            streams.append(normalized)
+
+    blvs = []
+    if streams:
+        blvs.append({
+            "name": api.get("display_name", api.get("name", "Cà Khịa TV")),
+            "streams": streams
+        })
+
+    score = item.get("score") or {}
+    fulltime = score.get("fulltime") or {}
+    status = clean(item.get("status"))
+    current_minutes = clean(item.get("currentMinutes"))
+    if current_minutes and status:
+        status = f"{status} {current_minutes}'"
+
+    return {
+        "externalId": clean(first_value(item.get("match_id"), item.get("id"))),
+        "matchTime": clean(item.get("kickoff")),
+        "status": status,
+        "score": {
+            "home": fulltime.get("home"),
+            "away": fulltime.get("away")
+        },
+        "teams": {
+            "home": {
+                "name": clean(first_value(home.get("name"), "Đội nhà")),
+                "logo": clean(home.get("logo"))
+            },
+            "away": {
+                "name": clean(first_value(away.get("name"), "Đội khách")),
+                "logo": clean(away.get("logo"))
+            }
+        },
+        "league": {
+            "name": clean(first_value(league.get("name"), "Bóng đá")),
+            "logo": clean(league.get("logo"))
+        },
+        "blvs": blvs
+    }
 
 
 def fetch_api(api):
+    if api.get("parser") == "cakhiatv" or api.get("id") == "cakhiatv":
+        return fetch_cakhiatv(api)
+
     if api.get("parser") == "colatv" or api.get("id") == "colatv":
         return fetch_colatv(api)
 
     parser = clean(api.get("parser") or api.get("api_type")).lower()
-    if parser == "luongson" or api.get("id") == "luongson":
-        return fetch_luongson(api)
     if parser in ("plapi", "plapi_graph"):
         return fetch_plapi(api)
     if parser == "chuoichientv" or api.get("id") == "chuoichientv":
@@ -2712,7 +2516,10 @@ def parse_api_items(items, api):
 
     for item in items:
         try:
-            if parser in ("plapi", "plapi_graph"):
+            if parser == "cakhiatv" or api.get("id") == "cakhiatv":
+                match = parse_cakhiatv_match(item, api)
+
+            elif parser in ("plapi", "plapi_graph"):
                 match = parse_plapi_match(item, api)
 
             elif (
@@ -2734,8 +2541,6 @@ def parse_api_items(items, api):
                 match = parse_giovang_match(item, api)
             elif parser == "bong69tv":
                 match = parse_bong69_match(item, api)
-            elif parser == "luongson" or api.get("id") == "luongson":
-                match = parse_luongson_match(item, api)
             else:
                 match = parse_generic_match(item, api)
 
@@ -3293,35 +3098,11 @@ def merge_stale_epg(epg_text, stale_ids):
     )
 
 
-
-def update_highlights():
-    settings = CONFIG.get("highlight") or {}
-    if not settings.get("enabled", False):
-        log.info("Danh mục Highlight đang tắt.")
-        return True
-
-    output_path = ROOT / settings.get("output_file", "highlight.m3u")
-    try:
-        items = fetch_luongson_highlights(settings)
-        if not items:
-            raise RuntimeError("API Highlight không trả về mục nào; giữ nguyên file cũ.")
-        playlist = generate_highlight_m3u(items)
-        atomic_write(output_path, playlist)
-        log.info("Đã tạo %s (%s video Highlight)", output_path.name, len(items))
-        return True
-    except Exception as exc:
-        log.error("Highlight: %s. Giữ nguyên dữ liệu Highlight hiện có.", exc)
-        return False
-
-
 # ============================================================
 # MAIN UPDATE
 # ============================================================
 
 def main():
-    # Cập nhật Highlight độc lập, không phụ thuộc tình trạng API trận trực tiếp.
-    update_highlights()
-
     apis = [
         api for api in CONFIG.get("apis", [])
         if api.get("enabled", True)
@@ -3392,22 +3173,6 @@ def main():
                 "%s: %s",
                 name,
                 exc
-            )
-
-    # Xuất playlist riêng cho nguồn nào khai báo playlist_file (ví dụ Lương Sơn TV).
-    # API lỗi thì giữ nguyên file nguồn cũ; playlist này không thay thế playlist tổng.
-    for api in apis:
-        source_id = clean(api.get("id"))
-        output_name = clean(api.get("playlist_file"))
-        source_matches = api_results.get(source_id)
-        if output_name and source_matches is not None:
-            source_entries = collect_playlist_entries(source_matches)
-            source_path = ROOT / output_name
-            atomic_write(source_path, generate_m3u(source_entries))
-            log.info(
-                "Đã tạo %s (%s luồng)",
-                source_path.name,
-                len(source_entries)
             )
 
     all_entries = collect_playlist_entries(all_matches)
