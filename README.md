@@ -12,21 +12,17 @@ sport-api/
 ├── scripts/
 │   └── update.py
 ├── config.json
-├── thethao.m3u          # Playlist tổng các trận trực tiếp
-├── thethao-luongson.m3u # Playlist riêng Lương Sơn TV
-├── highlight.m3u        # Danh mục video Highlight độc lập
+├── thethao.m3u          # Playlist tổng, được cập nhật trực tiếp tại đây
 ├── epg.xml              # Dữ liệu XMLTV
 ├── referer_cache.json   # Cache Referer tự dò theo hostname
 └── logos/               # Logo tĩnh (nếu dự án cần dùng)
 ```
 
-Không cần repository thứ hai, token truy cập repository khác hoặc `sources.json` trung gian. Playlist riêng chỉ được tạo cho nguồn có khai báo `playlist_file` trong cấu hình.
+Không cần repository thứ hai, token truy cập repository khác, playlist riêng từng nhà đài hoặc `sources.json` trung gian.
 
 ## Playlist đầu ra
 
-- `thethao.m3u`: chứa các luồng trận đấu trực tiếp được tổng hợp từ các API nhà đài.
-- `thethao-luongson.m3u`: playlist riêng của Lương Sơn TV, chỉ được cập nhật khi API Lương Sơn tải thành công.
-- `highlight.m3u`: danh mục video Highlight riêng từ Lương Sơn TV, có metadata đội bóng, giải đấu, thumbnail và thời gian. File này không được gộp vào `thethao.m3u` hoặc `epg.xml`.
+- `thethao.m3u`: chứa các luồng hợp lệ được tổng hợp từ tất cả API đang bật. Thông tin nhà đài được gắn trực tiếp vào từng mục playlist để ứng dụng có thể phân loại/lọc.
 - `epg.xml`: dữ liệu XMLTV, gồm kênh và lịch chương trình/trận đấu.
 - `referer_cache.json`: lưu kết quả tự dò Referer theo hostname.
 
@@ -41,7 +37,7 @@ Chỉnh danh sách API trong `config.json`:
 - `url`, `method`, `headers`, `params`, `body`: thông tin gọi API.
 - `parser`: parser riêng nếu API có cấu trúc đặc biệt.
 - `enabled`: bật/tắt API.
-- `stream_referer`, `stream_header_rules`: cấu hình Referer cho luồng khi cần.
+- `stream_referer`, `stream_header_rules`: cấu hình Referer cho luồng khi cần. Cà Khịa TV mặc định gắn `https://cakhia66.com/` vào luồng nếu API chưa cung cấp Referer.
 
 Các API được tổng hợp vào cùng `thethao.m3u`. Không khai báo `playlist_file` vì dự án không xuất playlist riêng.
 
@@ -84,7 +80,6 @@ Thay `USERNAME` bằng tên tài khoản GitHub mới và `REPOSITORY` bằng t�
 
 ```text
 https://raw.githubusercontent.com/USERNAME/REPOSITORY/main/thethao.m3u
-https://raw.githubusercontent.com/USERNAME/REPOSITORY/main/highlight.m3u
 https://raw.githubusercontent.com/USERNAME/REPOSITORY/main/epg.xml
 ```
 
