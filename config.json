@@ -75,12 +75,15 @@
       "logo": "",
       "enabled": true,
       "method": "GET",
-      "url": "https://live-api.keonhacaitp.one/storage/livestream/all.json",
+      "url": "https://live-api.keonhacaitp.one/storage/livestream/live.json",
       "parser": "giovangtv",
       "headers": {
-        "Accept": "application/json",
-        "User-Agent": "Mozilla/5.0"
-      }
+        "Accept": "application/json, text/plain, */*",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+        "Referer": "https://keonhacaitp.one/"
+      },
+      "all_url": "https://live-api.keonhacaitp.one/storage/livestream/all.json",
+      "fixture_url": "https://live-api.keonhacaitp.one/api/fixtures/{id}"
     },
     {
       "name": "LuongSonTV",
