@@ -50,11 +50,12 @@ jobs:
           git add -f thethao.m3u
           [ ! -f epg.xml ] || git add -f epg.xml
           [ ! -f referer_cache.json ] || git add -f referer_cache.json
+          [ ! -f highlight.m3u ] || git add -f highlight.m3u
 
           if git diff --cached --quiet; then
             echo "Không có thay đổi để commit."
           else
-            git commit -m "chore: update sports playlist and EPG"
+            git commit -m "chore: update sports playlists, highlights and EPG"
             git pull --rebase origin "${GITHUB_REF_NAME}"
             git push
           fi
