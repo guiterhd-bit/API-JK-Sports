@@ -2062,43 +2062,8 @@ def parse_s8_match(item, api):
     return _source_match(item, api, "S8 TV")
 
 
-def parse_giovang_match(item, api):
-    """Chuẩn hóa fixture Giờ Vàng sau khi đã ghép dữ liệu luồng từ /api/fixtures/{id}."""
-    if not isinstance(item, dict):
-        return None
-    # Chỉ nhận URL phát sóng thực tế do API trả về; không dùng URL trang fixture.
-    blv = item.get("blv") or []
-    streams = []
-    seen = set()
-    if isinstance(blv, list):
-        for caster in blv:
-            if not isinstance(caster, dict):
-                continue
-            label = clean(first_value(caster.get("blv_name"), caster.get("blv_key"), "BLV"))
-            for key in ("pc_stream_url", "mobile_stream_url", "link_stream_hd", "link_stream_sd"):
-                url = clean(caster.get(key))
-                if not url.startswith(("http://", "https://")) or url in seen:
-                    continue
-                stream = normalize_stream({"url": url, "label": label}, api.get("default_stream_referer", ""))
-                if stream:
-                    streams.append(stream)
-                    seen.add(url)
-    if not streams:
-        return None
-
-    # API fixture-detail có cấu trúc response.detail; fixture stream nằm ở response.blv.
-    normalized = dict(item)
-    normalized["blvs"] = [{"name": clean(api.get("display_name") or "Giờ Vàng TV"), "streams": streams}]
-    match = _source_match_without_stream_reextract(normalized, api)
-    if match:
-        match["blvs"] = normalized["blvs"]
-    return match
 
 
-def _source_match_without_stream_reextract(item, api):
-    """Dùng schema chuẩn hóa chung, sau đó thay bằng các stream đã xác thực."""
-    match = _source_match(item, api, "Giờ Vàng TV")
-    return match
 
 
 
@@ -2212,7 +2177,7 @@ def parse_luongson_match(item, api):
             continue
         seen_urls.add(url)
 
-        commentator = clean(link.get("commentator")) or "Lương Sơn TV"
+        commentator = clean(link.get("commentator")) or api.get("display_name", "Lương Sơn TV")
         stream = normalize_stream(
             {
                 "url": url,
@@ -2266,11 +2231,6 @@ def parse_luongson_match(item, api):
         },
         "blvs": blvs
     }
-
-# ============================================================
-# CAKHIA TV
-# ============================================================
-
 
 def fetch_luongson(api):
     """Lấy lịch trận Lương Sơn TV theo khoảng ngày và phân trang."""
@@ -2335,211 +2295,15 @@ def fetch_luongson(api):
 
     return all_items
 
-def fetch_cakhiatv(api):
-    """Lấy lịch và link phát Cà Khịa TV theo khoảng ngày."""
-    today = datetime.now(VN_TZ).date()
-    date_params = api.get("date_range_params") or {}
-    from_param = clean(date_params.get("from")) or "from"
-    to_param = clean(date_params.get("to")) or "to"
-    page_param = clean((api.get("pagination") or {}).get("page_param")) or "page"
-    size_param = clean((api.get("pagination") or {}).get("page_size_param")) or "pageSize"
-    page_size = int((api.get("pagination") or {}).get("page_size", 100))
-    max_pages = int((api.get("pagination") or {}).get("max_pages", 20))
-    start_page = int((api.get("pagination") or {}).get("start_page", 1))
-
-    all_matches = []
-    total_pages = max_pages
-    for page in range(start_page, start_page + max_pages):
-        params = {
-            from_param: today.strftime("%Y-%m-%d"),
-            to_param: (today + timedelta(days=1)).strftime("%Y-%m-%d"),
-            page_param: page,
-            size_param: page_size
-        }
-        payload = request_json(
-            api["url"],
-            method=api.get("method", "GET"),
-            headers=api.get("headers", {}),
-            params=params
-        )
-        data = payload.get("data", {}) if isinstance(payload, dict) else {}
-        rows = data.get("matches_by_date", []) if isinstance(data, dict) else []
-        if not isinstance(rows, list) or not rows:
-            break
-        all_matches.extend(rows)
-
-        pagination = payload.get("pagination") or data.get("pagination") or {}
-        try:
-            total_pages = int(pagination.get("totalPages", page))
-        except (TypeError, ValueError):
-            total_pages = page
-        if page >= total_pages:
-            break
-
-    # Một số trận có lịch nhưng chưa nhúng link trong streams-range.
-    # Chỉ gọi API chi tiết cho các trận thiếu link để tránh tạo 51 request mỗi lượt.
-    detail_url = clean(api.get("detail_url"))
-    if detail_url:
-        detail_param = clean(api.get("detail_id_param")) or "id"
-        for match in all_matches:
-            live = match.get("livestream") or {}
-            links = live.get("links") or []
-            has_url = any(
-                isinstance(link, dict) and first_value(
-                    link.get("linkHls"), link.get("url"), link.get("linkFlv")
-                )
-                for link in links
-            )
-            if has_url:
-                continue
-            match_id = clean(first_value(match.get("match_id"), match.get("id")))
-            if not match_id:
-                continue
-            try:
-                detail = request_json(
-                    detail_url,
-                    method="GET",
-                    headers=api.get("headers", {}),
-                    params={detail_param: match_id}
-                )
-                detail_data = detail.get("data", detail) if isinstance(detail, dict) else {}
-                if isinstance(detail_data, dict) and (detail_data.get("livestream") or {}).get("links"):
-                    match["livestream"] = detail_data["livestream"]
-            except Exception as exc:
-                log.warning("Cà Khịa TV: không lấy được chi tiết trận %s: %s",
-                            match_id, exc)
-
-    log.info("Cà Khịa TV: nhận %s trận trong khoảng %s đến %s",
-             len(all_matches), today, today + timedelta(days=1))
-    return all_matches
 
 
-def parse_cakhiatv_match(item, api):
-    if not isinstance(item, dict):
-        return None
-
-    home = get_nested(item, "teams", "home") or {}
-    away = get_nested(item, "teams", "away") or {}
-    league = item.get("league") or {}
-    livestream = item.get("livestream") or {}
-    links = livestream.get("links") or []
-    streams = []
-
-    for link in links:
-        if not isinstance(link, dict):
-            continue
-        # linkHls là URL HLS có token; url là phương án dự phòng.
-        url = first_value(link.get("linkHls"), link.get("url"), link.get("linkFlv"))
-        normalized = normalize_stream({
-            "url": url,
-            "label": first_value(link.get("commentator"), "Live"),
-            "headers": link.get("headers") or {}
-        }, api.get("default_stream_referer", ""))
-        if normalized:
-            streams.append(normalized)
-
-    blvs = []
-    if streams:
-        blvs.append({
-            "name": api.get("display_name", api.get("name", "Cà Khịa TV")),
-            "streams": streams
-        })
-
-    score = item.get("score") or {}
-    fulltime = score.get("fulltime") or {}
-    status = clean(item.get("status"))
-    current_minutes = clean(item.get("currentMinutes"))
-    if current_minutes and status:
-        status = f"{status} {current_minutes}'"
-
-    return {
-        "externalId": clean(first_value(item.get("match_id"), item.get("id"))),
-        "matchTime": clean(item.get("kickoff")),
-        "status": status,
-        "score": {
-            "home": fulltime.get("home"),
-            "away": fulltime.get("away")
-        },
-        "teams": {
-            "home": {
-                "name": clean(first_value(home.get("name"), "Đội nhà")),
-                "logo": clean(home.get("logo"))
-            },
-            "away": {
-                "name": clean(first_value(away.get("name"), "Đội khách")),
-                "logo": clean(away.get("logo"))
-            }
-        },
-        "league": {
-            "name": clean(first_value(league.get("name"), "Bóng đá")),
-            "logo": clean(league.get("logo"))
-        },
-        "blvs": blvs
-    }
 
 
-def fetch_giovang(api):
-    """Lấy trận đang live, sau đó gọi fixture API để lấy URL video thật."""
-    headers = api.get("headers", {})
-    live_url = api.get("url")
-    all_url = api.get("all_url")
-    payload = request_json(live_url, method="GET", headers=headers)
-    items = unwrap_data(payload)
-    if not items and all_url:
-        items = unwrap_data(request_json(all_url, method="GET", headers=headers))
-
-    result = []
-    seen_ids = set()
-    detail_template = api.get("fixture_url", "https://live-api.keonhacaitp.one/api/fixtures/{id}")
-    for fixture in items:
-        if not isinstance(fixture, dict):
-            continue
-        fixture_id = clean(first_value(fixture.get("id"), fixture.get("fixture_id"), fixture.get("matchId")))
-        if not fixture_id or fixture_id in seen_ids:
-            continue
-        seen_ids.add(fixture_id)
-
-        # Endpoint danh sách live có trạng thái trận; bỏ qua trận không live.
-        status = clean(first_value(fixture.get("status_code"), fixture.get("status"))).upper()
-        is_live = fixture.get("is_live") is True or fixture.get("isLive") is True or status in ("LIVE", "ĐANG DIỄN RA")
-        if not is_live:
-            continue
-
-        detail_payload = request_json(
-            detail_template.format(id=urllib.parse.quote(fixture_id)),
-            method="GET",
-            headers=headers
-        )
-        detail = detail_payload
-        if isinstance(detail_payload, dict):
-            detail = detail_payload.get("response", detail_payload)
-            if isinstance(detail, dict) and isinstance(detail.get("detail"), dict):
-                detail = detail["detail"]
-
-        if not isinstance(detail, dict):
-            continue
-        # Giữ metadata đội/giải/lịch từ danh sách, ưu tiên dữ liệu fixture detail.
-        merged = dict(fixture)
-        merged.update(detail)
-        merged["id"] = fixture_id
-        match = parse_giovang_match(merged, api)
-        if match and match.get("blvs"):
-            result.append(match)
-
-    attach_api_referers(result, api)
-    log.info("Giờ Vàng TV: %s trận live, %s trận có luồng phát hợp lệ", len(items), len(result))
-    return result
 
 
 def fetch_api(api):
-    if api.get("parser") == "giovangtv" or api.get("id") == "giovang":
-        return fetch_giovang(api)
-
-    if api.get("parser") == "luongson" or api.get("id") == "luongson":
+    if api.get("parser") in ("luongson", "vebo") or api.get("id") in ("luongson", "vebo"):
         return fetch_luongson(api)
-
-    if api.get("parser") == "cakhiatv" or api.get("id") == "cakhiatv":
-        return fetch_cakhiatv(api)
 
     if api.get("parser") == "colatv" or api.get("id") == "colatv":
         return fetch_colatv(api)
@@ -2598,11 +2362,8 @@ def parse_api_items(items, api):
 
     for item in items:
         try:
-            if parser == "luongson" or api.get("id") == "luongson":
+            if parser in ("luongson", "vebo") or api.get("id") in ("luongson", "vebo"):
                 match = parse_luongson_match(item, api)
-
-            if parser == "cakhiatv" or api.get("id") == "cakhiatv":
-                match = parse_cakhiatv_match(item, api)
 
             elif parser in ("plapi", "plapi_graph"):
                 match = parse_plapi_match(item, api)
@@ -2622,8 +2383,6 @@ def parse_api_items(items, api):
                 match = parse_socolive_match(item, api)
             elif parser == "s8tv":
                 match = parse_s8_match(item, api)
-            elif parser == "giovangtv":
-                match = parse_giovang_match(item, api)
             else:
                 match = parse_generic_match(item, api)
 
