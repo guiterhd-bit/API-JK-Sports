@@ -2135,116 +2135,18 @@ def fetch_get_paginated(api):
 
 
 
-def parse_luongson_match(item, api):
-    """Chuẩn hóa fixture và các link BLV từ API streams-range."""
-    if not isinstance(item, dict):
-        return None
-
-    teams = item.get("teams") or {}
-    home = teams.get("home") or {}
-    away = teams.get("away") or {}
-    league = item.get("league") or {}
-    livestream = item.get("livestream") or {}
-
-    home_name = clean(home.get("name")) or "Đội nhà"
-    away_name = clean(away.get("name")) or "Đội khách"
-    status = clean(item.get("status"))
-    kickoff = clean(item.get("kickoff"))
-
-    # API chỉ cung cấp link phát thực tế cho các trận livestream.available=true.
-    links = livestream.get("links") or []
-    streams_by_commentator = {}
-    seen_urls = set()
-    priority = api.get("stream_format_priority") or ["linkHls", "url", "linkFlv"]
-    referer = clean(api.get("stream_referer") or api.get("headers", {}).get("Referer"))
-
-    for link in links:
-        if not isinstance(link, dict):
-            continue
-        if link.get("isStreaming") is False:
-            continue
-
-        url = ""
-        selected_format = ""
-        for field in priority:
-            candidate = clean(link.get(field))
-            if candidate.startswith(("http://", "https://")):
-                url = candidate
-                selected_format = field
-                break
-
-        if not url or url in seen_urls:
-            continue
-        seen_urls.add(url)
-
-        commentator = clean(link.get("commentator")) or api.get("display_name", "Lương Sơn TV")
-        stream = normalize_stream(
-            {
-                "url": url,
-                "label": selected_format or "HLS",
-                "headers": {"Referer": referer} if referer else {}
-            },
-            referer
-        )
-        if stream:
-            streams_by_commentator.setdefault(commentator, []).append(stream)
-
-    # available=false thường là link placeholder chưa phát; không đưa vào playlist.
-    if livestream.get("available") is False:
-        streams_by_commentator = {}
-
-    blvs = [
-        {"name": commentator, "streams": streams}
-        for commentator, streams in streams_by_commentator.items()
-        if streams
-    ]
-
-    score_data = item.get("score") or {}
-    fulltime = score_data.get("fulltime") or {}
-    score = ""
-    if status and status.lower() not in ("not started", "upcoming", "scheduled"):
-        h_score = fulltime.get("home")
-        a_score = fulltime.get("away")
-        if h_score is not None and a_score is not None:
-            score = "{}-{}".format(h_score, a_score)
-
-    return {
-        "externalId": clean(first_value(item.get("match_id"), item.get("slug"))),
-        "matchTime": kickoff,
-        "status": status,
-        "currentMinutes": clean(item.get("currentMinutes")),
-        "score": score,
-        "sport": "FOOTBALL",
-        "teams": {
-            "home": {
-                "name": home_name,
-                "logo": clean(home.get("logo"))
-            },
-            "away": {
-                "name": away_name,
-                "logo": clean(away.get("logo"))
-            }
-        },
-        "league": {
-            "name": clean(league.get("name")) or "Bóng đá",
-            "logo": clean(league.get("logo"))
-        },
-        "blvs": blvs
-    }
-
 def fetch_luongson(api):
-    """Lấy lịch trận Lương Sơn TV theo khoảng ngày và phân trang."""
+    """Lương Sơn TV: lấy lịch + link phát từ streams-range, tự phân trang."""
     today = datetime.now(VN_TZ).date()
     date_from = today - timedelta(days=int(api.get("date_range_days_before", 1)))
     date_to = today + timedelta(days=int(api.get("date_range_days_after", 1)))
-    page_size = int(api.get("page_size", 33))
-    max_pages = int(api.get("max_pages", 30))
-
-    all_items = []
+    page_size = max(1, int(api.get("page_size", 33)))
+    max_pages = max(1, int(api.get("max_pages", 30)))
+    all_matches = []
     seen = set()
-    total_pages = max_pages
+    page = 1
 
-    for page in range(1, max_pages + 1):
+    for _ in range(max_pages):
         params = {
             "from": date_from.isoformat(),
             "to": date_to.isoformat(),
@@ -2257,24 +2159,12 @@ def fetch_luongson(api):
             headers=api.get("headers", {}),
             params=params
         )
-        if not isinstance(payload, dict) or payload.get("status") != "success":
-            raise RuntimeError(
-                "Lương Sơn TV trả response không hợp lệ ở trang {}: {}".format(
-                    page, str(payload)[:240]
-                )
-            )
+        if not isinstance(payload, dict) or clean(payload.get("status")).lower() not in ("success", "ok", ""):
+            raise RuntimeError("Lương Sơn TV: response streams-range không hợp lệ")
 
-        pagination = payload.get("pagination") or {}
-        chunk = payload.get("matches_by_date")
+        chunk = payload.get("matches_by_date") or []
         if not isinstance(chunk, list):
-            raise RuntimeError(
-                "Không tìm thấy matches_by_date trong response Lương Sơn TV trang {}".format(page)
-            )
-
-        try:
-            total_pages = min(max_pages, int(pagination.get("totalPages") or total_pages))
-        except (TypeError, ValueError):
-            pass
+            raise RuntimeError("Lương Sơn TV: matches_by_date không phải danh sách")
 
         for item in chunk:
             if not isinstance(item, dict):
@@ -2284,27 +2174,180 @@ def fetch_luongson(api):
                 continue
             if key:
                 seen.add(key)
-            all_items.append(item)
+            all_matches.append(item)
 
-        log.info(
-            "Lương Sơn TV: trang %s/%s, nhận %s trận",
-            page, total_pages, len(chunk)
-        )
-        if not chunk or page >= total_pages:
+        pagination = payload.get("pagination") or {}
+        total_pages = int(pagination.get("totalPages") or 0)
+        if total_pages:
+            if page >= total_pages:
+                break
+        elif len(chunk) < page_size:
             break
+        if not chunk:
+            break
+        page += 1
 
-    return all_items
+    log.info(
+        "Lương Sơn TV: %s trận từ %s đến %s (đã đọc %s trang)",
+        len(all_matches), date_from.isoformat(), date_to.isoformat(), page
+    )
+    return all_matches
+
+
+def parse_luongson_match(item, api):
+    """Chuẩn hóa fixture và các link HLS/FLV do Lương Sơn TV cung cấp."""
+    if not isinstance(item, dict):
+        return None
+
+    teams = item.get("teams") or {}
+    home = teams.get("home") or {}
+    away = teams.get("away") or {}
+    league = item.get("league") or {}
+    livestream = item.get("livestream") or {}
+
+    home_name = clean(home.get("name")) or "Đội nhà"
+    away_name = clean(away.get("name")) or "Đội khách"
+    home_logo = clean(home.get("logo"))
+    away_logo = clean(away.get("logo"))
+    league_name = clean(league.get("name")) or "Lương Sơn TV"
+    league_logo = clean(league.get("logo"))
+
+    score_data = (item.get("score") or {}).get("fulltime") or {}
+    score = ""
+    if score_data.get("home") is not None and score_data.get("away") is not None:
+        score = "{}-{}".format(score_data.get("home"), score_data.get("away"))
+
+    default_referer = clean(api.get("stream_referer"))
+    priority = api.get("stream_format_priority") or ["linkHls", "url", "linkFlv"]
+    streams = []
+    seen_urls = set()
+    links = livestream.get("links") or []
+    if isinstance(links, list):
+        for link in links:
+            if not isinstance(link, dict):
+                continue
+            url = ""
+            for key in priority:
+                candidate = clean(link.get(key))
+                if candidate.startswith(("http://", "https://")):
+                    url = candidate
+                    break
+            if not url or url in seen_urls:
+                continue
+            seen_urls.add(url)
+            commentator = clean(link.get("commentator"))
+            commentator_source = clean(link.get("commentatorSource"))
+            label = " - ".join(x for x in (commentator_source, commentator) if x) or "Live"
+            stream = normalize_stream({"url": url, "label": label}, default_referer)
+            if stream:
+                streams.append(stream)
+
+    status_raw = clean(item.get("status"))
+    status_lower = status_raw.lower()
+    if status_lower in ("live", "playing", "in play", "in_progress"):
+        status = "live"
+    elif status_lower in ("not started", "scheduled", "upcoming", "ns"):
+        status = "scheduled"
+    elif status_lower in ("finished", "ended", "ft"):
+        status = "finished"
+    else:
+        status = status_raw or "scheduled"
+
+    return {
+        "externalId": clean(first_value(item.get("match_id"), item.get("slug"))),
+        "matchTime": clean(item.get("kickoff")),
+        "status": status,
+        "sport": "FOOTBALL",
+        "score": score,
+        "logo": first_value(away_logo, home_logo),
+        "teams": {
+            "home": {"name": home_name, "logo": home_logo},
+            "away": {"name": away_name, "logo": away_logo}
+        },
+        "league": {"name": league_name, "logo": league_logo},
+        "blvs": [{"name": "Lương Sơn TV", "streams": streams}] if streams else []
+    }
 
 
 
+def fetch_vebo(api):
+    """Vebo TV: lấy lịch và link phát từ streams-range, tự phân trang."""
+    today = datetime.now(VN_TZ).date()
+    date_from = today - timedelta(days=int(api.get("date_range_days_before", 1)))
+    date_to = today + timedelta(days=int(api.get("date_range_days_after", 1)))
+    page_size = max(1, int(api.get("page_size", 100)))
+    max_pages = max(1, int(api.get("max_pages", 30)))
+    all_matches = []
+    seen = set()
+    page = 1
+
+    for _ in range(max_pages):
+        params = {
+            "from": date_from.isoformat(),
+            "to": date_to.isoformat(),
+            "page": page,
+            "pageSize": page_size
+        }
+        payload = request_json(
+            api["url"],
+            method="GET",
+            headers=api.get("headers", {}),
+            params=params
+        )
+        if not isinstance(payload, dict) or clean(payload.get("status")).lower() not in ("success", "ok"):
+            raise RuntimeError("Vebo TV: response streams-range không hợp lệ")
+
+        chunk = payload.get("matches_by_date") or []
+        if not isinstance(chunk, list):
+            raise RuntimeError("Vebo TV: matches_by_date không phải danh sách")
+
+        for item in chunk:
+            if not isinstance(item, dict):
+                continue
+            key = clean(first_value(item.get("match_id"), item.get("slug")))
+            if key and key in seen:
+                continue
+            if key:
+                seen.add(key)
+            all_matches.append(item)
+
+        pagination = payload.get("pagination") or {}
+        total_pages = int(pagination.get("totalPages") or 0)
+        if total_pages:
+            if page >= total_pages:
+                break
+        elif len(chunk) < page_size:
+            break
+        if not chunk:
+            break
+        page += 1
+
+    log.info(
+        "Vebo TV: %s trận từ %s đến %s (đã đọc %s trang)",
+        len(all_matches), date_from.isoformat(), date_to.isoformat(), page
+    )
+    return all_matches
 
 
+def parse_vebo_match(item, api):
+    """Chuẩn hóa fixture Vebo; giữ cả link lịch phát để player thử khi đến giờ."""
+    match = parse_luongson_match(item, api)
+    if not match:
+        return None
+
+    # Namespace riêng tránh trùng tvg-id với các provider khác.
+    external_id = clean(match.get("externalId"))
+    if external_id and not external_id.startswith("vebo-"):
+        match["externalId"] = "vebo-" + external_id
+
+    display_name = clean(api.get("display_name") or api.get("name") or "Vebo TV")
+    if match.get("blvs"):
+        for broadcaster in match["blvs"]:
+            broadcaster["name"] = display_name
+    return match
 
 
 def fetch_api(api):
-    if api.get("parser") in ("luongson", "vebo") or api.get("id") in ("luongson", "vebo"):
-        return fetch_luongson(api)
-
     if api.get("parser") == "colatv" or api.get("id") == "colatv":
         return fetch_colatv(api)
 
@@ -2316,6 +2359,12 @@ def fetch_api(api):
 
     if parser == "choangtv" or api.get("id") == "choangtv":
         return fetch_choangtv(api)
+
+    if parser == "luongson" or api.get("id") == "luongson":
+        return fetch_luongson(api)
+
+    if parser == "vebo" or api.get("id") == "vebo":
+        return fetch_vebo(api)
 
     params = dict(api.get("params") or {})
     if api.get("dynamic_date_param"):
@@ -2362,8 +2411,11 @@ def parse_api_items(items, api):
 
     for item in items:
         try:
-            if parser in ("luongson", "vebo") or api.get("id") in ("luongson", "vebo"):
+            if parser == "luongson" or api.get("id") == "luongson":
                 match = parse_luongson_match(item, api)
+
+            elif parser == "vebo" or api.get("id") == "vebo":
+                match = parse_vebo_match(item, api)
 
             elif parser in ("plapi", "plapi_graph"):
                 match = parse_plapi_match(item, api)
