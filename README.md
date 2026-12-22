@@ -30,7 +30,7 @@ Khi một API lỗi tạm thời, chương trình đọc `thethao.m3u` hiện c�
 
 ## Nguồn API hiện tại
 
-Danh sách nguồn gồm Chuối Chiên TV, Gà Vàng TV, ColaTV, Giờ Vàng TV, Lương Sơn TV, Cà Khịa TV, Phá Làng TV và ChoangTV. Bóng69 TV đã được loại bỏ do API không còn hoạt động.
+Danh sách nguồn đang bật gồm Chuối Chiên TV, Gà Vàng TV, ColaTV, Vebo TV, Lương Sơn TV, Phá Làng TV và ChoangTV. Giờ Vàng TV và Cà Khịa TV đã được loại bỏ do hiện không có luồng phát; Vebo TV được đưa vào vị trí trước đây của Giờ Vàng TV.
 
 ## Cấu hình API
 
@@ -41,7 +41,7 @@ Chỉnh danh sách API trong `config.json`:
 - `url`, `method`, `headers`, `params`, `body`: thông tin gọi API.
 - `parser`: parser riêng nếu API có cấu trúc đặc biệt.
 - `enabled`: bật/tắt API.
-- `stream_referer`, `stream_header_rules`: cấu hình Referer cho luồng khi cần. Lương Sơn TV mặc định gắn `https://luongson8.org/` và ưu tiên `linkHls`; Cà Khịa TV mặc định gắn `https://cakhia66.com/` vào luồng nếu API chưa cung cấp Referer.
+- `stream_referer`, `stream_header_rules`: cấu hình Referer cho luồng khi cần. Lương Sơn TV mặc định gắn `https://luongson8.org/` và Vebo TV mặc định gắn `https://vebo9.cc/`; cả hai ưu tiên `linkHls` khi API cung cấp định dạng này.
 
 Các API được tổng hợp vào cùng `thethao.m3u`. Không khai báo `playlist_file` vì dự án không xuất playlist riêng.
 
